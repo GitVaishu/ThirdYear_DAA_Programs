@@ -1,0 +1,158 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <mpi.h>
+
+int main(int argc, char* argv[]) {
+    // --- 1. THE BOILERPLATE (Setup) ---
+    // These are your "Hello, MPI" and "Who am I?" functions.
+    // You will have these in EVERY MPI program. Memorize them as a block.
+
+    int rank, size;
+    int *array = NULL;       // Root's big array
+    int n = 12;              // Total elements
+    int local_n;             // Elements per process
+    int *sub_array;          // Our local small array
+    int local_sum = 0, total_sum = 0;
+
+    /*
+     * MPI_Init: "Hey MPI, I'm starting."
+     * HOW TO REMEMBER: Just pass in the command-line args.
+     * It needs them to set up the network between processes.
+     */
+    MPI_Init(&argc, &argv);
+
+    /*
+     * MPI_Comm_rank: "Who am I?"
+     * HOW TO REMEMBER: "Communication rank". It gets your process ID (0, 1, 2...)
+     * Params: (WHERE, &my_rank_variable)
+     */
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank); // Get process rank (ID)
+
+    /*
+     * MPI_Comm_size: "How many of us are there?"
+     * HOW TO REMEMBER: "Communication size". It gets the total process count.
+     * Params: (WHERE, &my_size_variable)
+     */
+    MPI_Comm_size(MPI_COMM_WORLD, &size); // Get total number of processes
+
+    
+    // --- 2. DATA SETUP (Boss/Root Only) ---
+    // This 'if' block is ONLY run by the main process, Rank 0.
+    if (rank == 0) {
+        printf("Enter number of elements in array: ");
+        scanf("%d", &n);
+
+        if (n % size != 0) {
+            printf("Error: N (%d) must be divisible by size (%d).\n", n, size);
+            /*
+             * MPI_Abort: "PANIC BUTTON!"
+             * HOW TO REMEMBER: Tells everyone to stop RIGHT NOW.
+             * Params: (WHERE, error_code)
+             */
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+
+        // Use calloc (Clear-Allocate) to get heap memory that is auto-set to 0
+        array = (int*) calloc(n, sizeof(int));
+        if (array == NULL) {
+             MPI_Abort(MPI_COMM_WORLD, 2);
+        }
+
+        printf("Enter %d elements:\n", n);
+        for (int i = 0; i < n; i++)
+            scanf("%d", &array[i]);
+    }
+
+    // --- 3. COMMUNICATION (The "Magic") ---
+
+    /*
+     * MPI_Bcast: "Broadcast"
+     * 
+     * JOB: One-to-All. Rank 0 needs to tell everyone the *total size 'n'*
+     * (which it just got from scanf).
+     *
+     * HOW TO REMEMBER: (What, How Many, What Type, Who, Where)
+     * 1. (What)   &n          - The data to send/receive
+     * 2. (How Many) 1           - We are sending 1 number
+     * 3. (What Type)MPI_INT     - It's an integer
+     * 4. (Who)      0           - Rank 0 is the one sending
+     * 5. (Where)    MPI_COMM_WORLD - To everyone in this "world"
+     */
+    MPI_Bcast(&n, 1, MPI_INT, 0, MPI_COMM_WORLD);
+
+    // Now everyone (not just rank 0) knows the value of 'n'
+    local_n = n / size; // Everyone calculates their local chunk size
+
+    // Everyone allocates their *own* small array
+    sub_array = (int*) calloc(local_n, sizeof(int));
+    if (sub_array == NULL) {
+        MPI_Abort(MPI_COMM_WORLD, 3);
+    }
+
+    /*
+     * MPI_Scatter: "Scatter"
+     * 
+     * JOB: One-to-All (but split up). Rank 0 "deals" the big 'array'
+     * giving each process a 'local_n' chunk.
+     *
+     * HOW TO REMEMBER: (Sender's Info, Receiver's Info, Logistics)
+     * SENDER'S INFO (Only used by Rank 0):
+     * 1. (What)     array   - The big array I'm sending from
+     * 2. (How Many) local_n - How many to give *each* person
+     * 3. (What Type)MPI_INT - The type I'm sending
+     *
+     * RECEIVER'S INFO (Used by everyone):
+     * 4. (What)     sub_array - My local array to *receive* into
+     * 5. (How Many) local_n   - How many *I'm* receiving
+     * 6. (What Type)MPI_INT   - The type I'm receiving
+     *
+     * LOGISTICS:
+     * 7. (Who)      0           - Rank 0 is the sender/dealer
+     * 8. (Where)    MPI_COMM_WORLD - To everyone
+     */
+
+     
+    MPI_Scatter(array, local_n, MPI_INT, sub_array, local_n, MPI_INT, 0, MPI_COMM_WORLD);
+
+    // --- 4. LOCAL WORK ---
+    // Everyone does this on their *own* sub_array. No communication needed!
+    for (int i = 0; i < local_n; i++)
+        local_sum += sub_array[i];
+
+    // --- 5. GATHER RESULTS ---
+    
+    /*
+     * MPI_Reduce: "Reduce" (The opposite of Bcast/Scatter)
+     * 
+     * JOB: All-to-One. Everyone sends their 'local_sum' to Rank 0.
+     * Rank 0 "reduces" them (e.g., adds them up) into 'total_sum'.
+     *
+     * HOW TO REMEMBER: (My Data, Boss's Data, How Many, What Type, HOW, Who, Where)
+     * 1. (My Data)  &local_sum  - What *I'm* sending in
+     * 2. (Boss's)   &total_sum  - Where Rank 0 stores the final answer
+     * 3. (How Many) 1           - It's 1 number
+     * 4. (What Type)MPI_INT     - It's an integer
+     * 5. (HOW)      MPI_SUM     - The new parameter! How to combine them.
+     * 6. (Who)      0           - Rank 0 is the "boss"
+     * 7. (Where)    MPI_COMM_WORLD - From everyone
+     */
+    MPI_Reduce(&local_sum, &total_sum, 1, MPI_INT, MPI_SUM, 0, MPI_COMM_WORLD);
+
+    // --- 6. CLEANUP & FINISH ---
+    // Only Rank 0 prints the final answer
+    if (rank == 0)
+        printf("Total Sum of array = %d\n", total_sum);
+
+    // Everyone frees their own local array
+    free(sub_array);
+    // Only Rank 0 (the boss) frees the big original array
+    if (rank == 0)
+        free(array);
+
+    /*
+     * MPI_Finalize: "I'm done."
+     * HOW TO REMEMBER: The matching bookend to MPI_Init. Easy.
+     */
+    MPI_Finalize();
+    return 0;
+}

@@ -1,0 +1,107 @@
+#include <stdio.h> // For printf, scanf, standard I/O
+#include <stdlib.h> // For malloc, free, calloc
+#include <mpi.h> // The MPI header
+int main(int argc, char* argv[]) {
+//MPI INITIALIZATION
+MPI_Init(&argc, &argv);
+int my_rank, world_size;
+MPI_Comm_rank(MPI_COMM_WORLD, &my_rank);
+MPI_Comm_size(MPI_COMM_WORLD, &world_size);
+int array_size = 0;
+int *global_array = NULL;
+long long serial_sum = 0;
+double serial_time = 0.0;
+if (my_rank == 0) {
+printf("--- System & Process Info ---\n");
+printf("Total MPI processes: %d\n", world_size);
+// Validation loop for array size
+while (array_size <= 0 || array_size % world_size != 0) {
+printf("Enter total array size (must be divisible by %d): ", world_size);
+fflush(stdout); // Ensure prompt is displayed before scanf
+if (scanf("%d", &array_size) != 1) {
+printf("Error: Invalid input. Please enter an integer.\n");
+while(getchar() != '\n'); // Clear input buffer
+continue;
+}
+if (array_size <= 0) {
+
+printf("Error: Size must be positive.\n");
+} else if (array_size % world_size != 0) {
+printf("Error: %d is not divisible by %d.\n", array_size, world_size);
+}
+}
+// Allocate and check memory for the global array
+global_array = (int*)malloc(array_size * sizeof(int));
+if (global_array == NULL) {
+printf("Error: Malloc failed!\n");
+MPI_Abort(MPI_COMM_WORLD, 1); // Shuts down MPI
+}
+// Initialize the array
+printf("Initializing array with %d elements (1,2,3...array_size)\n", array_size);
+for (int i = 0; i < array_size; i++) {
+global_array[i] = i+1;
+}
+//Run serial comparison
+printf("\n--- Running SERIAL version (on Rank 0) ---\n");
+double start = MPI_Wtime(); // MPI's built-in stopwatch
+for (int i = 0; i < array_size; i++) {
+serial_sum += global_array[i];
+}
+serial_time = MPI_Wtime() - start;
+printf("Serial Sum: %lld\n", serial_sum);
+printf("Serial Time: %f seconds\n", serial_time);
+}
+// 1. BROADCAST the array size to all processes
+MPI_Bcast(&array_size, 1, MPI_INT, 0, MPI_COMM_WORLD);
+//PARALLEL COMPUTATION
+// 2. Calculate the size of local chunk
+int local_chunk_size = array_size / world_size;
+// Allocate memory for the local chunk
+int *local_array = (int*)malloc(local_chunk_size * sizeof(int));
+
+if (local_array == NULL) {
+printf("Error: Rank %d local malloc failed!\n", my_rank);
+MPI_Abort(MPI_COMM_WORLD, 1);
+}
+// Start parallel timer (synchronized on all processes)
+double parallel_start;
+MPI_Barrier(MPI_COMM_WORLD); // Ensure all processes are ready
+parallel_start = MPI_Wtime(); // Start timer on all ranks (only rank 0 will use it)
+// 3. SCATTER the global array into local chunks
+MPI_Scatter(global_array, local_chunk_size, MPI_INT,
+local_array, local_chunk_size, MPI_INT,
+0, MPI_COMM_WORLD);
+// 4. COMPUTE the local sum
+long long local_sum = 0;
+for (int i = 0; i < local_chunk_size; i++) {
+local_sum += local_array[i];
+}
+// 5. REDUCE the local sums into the final global sum on Rank 0
+long long global_sum = 0;
+MPI_Reduce(&local_sum, &global_sum, 1, MPI_LONG_LONG,
+MPI_SUM, 0, MPI_COMM_WORLD);
+//RESULTS & COMPARISON
+if (my_rank == 0)
+{
+double parallel_time = MPI_Wtime() - parallel_start;
+printf("\n--- Running PARALLEL version ---\n");
+printf("Parallel Sum: %lld\n", global_sum);
+printf("Parallel Time: %f seconds\n", parallel_time);
+printf("\n--- Comparison --- \n");
+if (serial_sum == global_sum) {
+printf("Validation: SUCCESS (Results match)\n");
+} else {
+printf("Validation: FAILED (Serial=%lld, Parallel=%lld)\n", serial_sum, global_sum);
+
+}
+printf("Serial Time: %f\n", serial_time);
+printf("Parallel Time: %f\n", parallel_time);
+}
+//CLEANUP
+if (my_rank == 0) {
+free(global_array);
+}
+free(local_array);
+MPI_Finalize();
+return 0;
+}
